@@ -24,6 +24,7 @@ build*
 
 # Tool output
 *.json
+!.devcontainer/devcontainer.json
 *.config
 *.csv
 calinfo/
