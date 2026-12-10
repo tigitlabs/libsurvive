@@ -91,6 +91,19 @@ void survive_usb_feature_read(SurviveObject *so, const uint8_t *data, size_t len
 		break;
 	}
 }
+static void survive_config_free(struct survive_config_packet *packet) {
+	struct SurviveUSBInfo *usbInfo = packet->usbInfo;
+	usbInfo->nextCfgSubmitTime = -1;
+	usbInfo->cfg_user = NULL;
+	usbInfo->active_transfers--;
+	if (usbInfo->interfaces[0].shutdown && usbInfo->active_transfers == 0)
+		usbInfo->request_close = true;
+
+	survive_usb_transfer_free(packet->tx);
+	str_free(&packet->cfg);
+	free(packet);
+}
+
 void handle_config_tx(survive_usb_transfer_t *transfer) {
 	struct survive_config_packet *packet = transfer->user_data;
 	SurviveContext *ctx = packet->ctx;
@@ -272,18 +285,7 @@ cleanup:
 	}
 
 	packet->usbInfo->ignoreCnt = 10;
-	packet->usbInfo->nextCfgSubmitTime = -1;
-	packet->usbInfo->cfg_user = 0;
-	packet->usbInfo->active_transfers--;
-
-	if (usbInfo->interfaces[0].shutdown && usbInfo->active_transfers == 0) {
-		usbInfo->request_close = true;
-		SV_VERBOSE(100, "Acking close for %s", survive_colorize_codename(usbInfo->so));
-	}
-
-	survive_usb_transfer_free(transfer);
-	str_free(&packet->cfg);
-	free(packet);
+	survive_config_free(packet);
 }
 
 static void survive_config_poll(struct SurviveUSBInfo *usbInfo) {
@@ -293,7 +295,7 @@ static void survive_config_poll(struct SurviveUSBInfo *usbInfo) {
 		active = false;
 		if (usbInfo->nextCfgSubmitTime >= 0 && usbInfo->nextCfgSubmitTime < now) {
 			if (survive_config_submit(usbInfo) == -6) {
-				usbInfo->active_transfers--;
+				survive_config_free(usbInfo->cfg_user);
 				survive_close_usb_device(usbInfo);
 			}
 		}
@@ -313,5 +315,9 @@ static void survive_config_poll(struct SurviveUSBInfo *usbInfo) {
 }
 
 static void survive_config_cancel(struct survive_config_packet *config_packet) {
-	survive_usb_transfer_cancel(config_packet->tx);
+	// A delayed config read has no pending callback to release it.
+	if (config_packet->usbInfo->nextCfgSubmitTime >= 0)
+		survive_config_free(config_packet);
+	else
+		survive_usb_transfer_cancel(config_packet->tx);
 }
