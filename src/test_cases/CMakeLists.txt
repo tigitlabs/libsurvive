@@ -19,6 +19,21 @@ foreach(test ${SURVIVE_TESTS})
     set_target_properties(test-${test} PROPERTIES FOLDER "tests")
 endforeach()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT BUILD_STATIC)
+    # Observe the real worker's lock attempt via ELF symbol interposition.
+    add_executable(native_shutdown_test native_shutdown.c)
+    target_include_directories(native_shutdown_test PRIVATE ..)
+    target_link_libraries(native_shutdown_test survive Threads::Threads ${CMAKE_DL_LIBS})
+    set_property(TARGET native_shutdown_test APPEND_STRING PROPERTY LINK_FLAGS " -Wl,--export-dynamic")
+    add_dependencies(native_shutdown_test survive_plugins)
+    list(APPEND SURVIVE_TESTS_EXE native_shutdown_test)
+    foreach(mode idle queued polling)
+        add_test(NAME native_shutdown_${mode} COMMAND native_shutdown_test ${mode}
+                 "${CMAKE_CURRENT_BINARY_DIR}/native-shutdown-${mode}")
+        set_tests_properties(native_shutdown_${mode} PROPERTIES TIMEOUT 5)
+    endforeach()
+endif()
+
 add_definitions(-DDEBUG_WATCHMAN)
 
 add_executable(test_replays test_replays.c)

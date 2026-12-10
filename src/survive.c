@@ -186,6 +186,10 @@ static void *button_servicer(void *context) {
 		//	entry->axis2Val);
 
 		survive_get_ctx_lock(ctx);
+		if (ctx->state != SURVIVE_RUNNING) {
+			survive_release_ctx_lock(ctx);
+			return NULL;
+		}
 		survive_recording_button_process(entry->so, entry->eventType, entry->buttonId, entry->ids, entry->axisValues);
 		SURVIVE_INVOKE_HOOK_SO(button, entry->so, entry->eventType, entry->buttonId, entry->ids, entry->axisValues);
 		survive_release_ctx_lock(ctx);
@@ -1003,9 +1007,11 @@ void survive_close(SurviveContext *ctx) {
 
 	ctx->state = SURVIVE_CLOSING;
 
-	// unlock/ post to button service semaphore so the thread can kill itself
+	// Wake an idle worker and let an already-awake worker acquire the context lock.
 	OGUnlockSema(ctx->buttonQueue.buttonservicesem);
+	survive_release_ctx_lock(ctx);
 	OGJoinThread(ctx->buttonservicethread);
+	survive_get_ctx_lock(ctx);
 	OGDeleteSema(ctx->buttonQueue.buttonservicesem);
 	ctx->buttonQueue.buttonservicesem = 0;
 
