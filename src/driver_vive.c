@@ -711,7 +711,6 @@ static int AttachInterface(SurviveViveData *sv, struct SurviveUSBInfo *usbObject
 #endif
 #else
 	struct libusb_transfer *tx = iface->transfer = libusb_alloc_transfer(0);
-	usbObject->active_transfers++;
 
 	// printf( "%p %d %p %p\n", iface, which_interface_am_i, tx, devh );
 	SV_VERBOSE(50, "Attaching %s(0x%x) for %s", hname, endpoint_num,
@@ -733,8 +732,11 @@ static int AttachInterface(SurviveViveData *sv, struct SurviveUSBInfo *usbObject
 	if (rc) {
 		SV_ERROR(SURVIVE_ERROR_HARWARE_FAULT, "Error: Could not submit transfer for %s 0x%02x (Code %d, %s)", hname,
 				 endpoint_num, rc, libusb_error_name(rc));
+		survive_usb_transfer_free(tx);
+		iface->transfer = NULL;
 		return 6;
 	}
+	usbObject->active_transfers++;
 #endif
 	return 0;
 }
@@ -935,6 +937,8 @@ static int survive_start_get_config(SurviveViveData *sv, struct SurviveUSBInfo *
 	survive_usb_transfer_t *tx = survive_usb_transfer_alloc();
 	if (!tx) {
 		SV_WARN("Could not allocate transfer frame");
+		usbInfo->nextCfgSubmitTime = -1;
+		survive_close_usb_device(usbInfo);
 		return -4;
 	}
 	usbInfo->active_transfers++;
@@ -3258,20 +3262,24 @@ int survive_vive_close(SurviveContext *ctx, void *driver) {
 	libusb_hotplug_deregister_callback(sv->usbctx, sv->callback_handle);
 #endif
 	for (int i = 0; i < sv->udev_cnt; i++) {
+		sv->udev[i]->request_reopen = false;
 		survive_close_usb_device(sv->udev[i]);
 	}
 	while (sv->udev_cnt) {
-#ifndef HIDAPI
-		survive_release_ctx_lock(ctx);
-		libusb_handle_events(sv->usbctx);
-		survive_get_ctx_lock(ctx);
-#endif
 		for (int i = 0; i < sv->udev_cnt; i++) {
 			struct SurviveUSBInfo *usbInfo = sv->udev[i];
 			if (survive_handle_close_request_flag(usbInfo)) {
 				i--;
 			}
 		}
+#ifndef HIDAPI
+		// A device may already be ready to close with no callbacks left to wake us.
+		if (sv->udev_cnt) {
+			survive_release_ctx_lock(ctx);
+			libusb_handle_events(sv->usbctx);
+			survive_get_ctx_lock(ctx);
+		}
+#endif
 	}
 	survive_vive_usb_close(sv);
 	free(sv);

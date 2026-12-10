@@ -212,33 +212,30 @@ static void handle_transfer(struct libusb_transfer *transfer) {
 
 	SurviveUSBInterface *iface = transfer->user_data;
 	SurviveContext *ctx = iface->ctx;
-	if (!iface->shutdown && transfer->status == LIBUSB_TRANSFER_TIMED_OUT) {
-        iface->consecutive_timeouts++;
-		bool is_rf_device = survive_device_is_rf(iface->usbInfo->device_info);
-        if(iface->consecutive_timeouts >= 3 || is_rf_device) {
-            SV_WARN("%f %s Device turned off: %d", survive_run_time(ctx), survive_colorize_codename(iface->assoc_obj),
-                    transfer->status);
-            goto object_turned_off;
-        } else {
-            return;
-        }
-	}
+	if (iface->shutdown)
+		goto shutdown;
 
-	if (!iface->shutdown && transfer->status != LIBUSB_TRANSFER_COMPLETED) {
-		SV_WARN("%f %s Device disconnect: %d", survive_run_time(ctx), survive_colorize_codename(iface->assoc_obj),
-				transfer->status);
-		iface->error_count++;
-		if (iface->error_count++ < 10) {
-			if (libusb_submit_transfer(transfer)) {
-				goto shutdown;
-			}
+	// Each successful retry hands the same active transfer back to libusb.
+	// Only a terminal callback can retire it, even if cancellation returned NOT_FOUND.
+	if (transfer->status == LIBUSB_TRANSFER_TIMED_OUT) {
+		if (++iface->consecutive_timeouts >= 3 || survive_device_is_rf(iface->usbInfo->device_info)) {
+			SV_WARN("%f %s Device turned off: %d", survive_run_time(ctx), survive_colorize_codename(iface->assoc_obj),
+					transfer->status);
+			iface->usbInfo->request_reopen = true;
+		} else if (libusb_submit_transfer(transfer) == 0) {
+			return;
 		}
-
 		goto disconnect;
 	}
 
-	if (iface->shutdown) {
-		goto shutdown;
+	if (transfer->status != LIBUSB_TRANSFER_COMPLETED) {
+		if (transfer->status != LIBUSB_TRANSFER_NO_DEVICE && transfer->status != LIBUSB_TRANSFER_CANCELLED &&
+			++iface->error_count < 10 && libusb_submit_transfer(transfer) == 0)
+			return;
+
+		SV_WARN("%f %s Device disconnect: %d", survive_run_time(ctx), survive_colorize_codename(iface->assoc_obj),
+				transfer->status);
+		goto disconnect;
 	}
 
 	iface->error_count = 0;
@@ -251,13 +248,14 @@ static void handle_transfer(struct libusb_transfer *transfer) {
 
 	iface->last_submit_time = OGGetAbsoluteTimeUS();
 
-	// If we get at least one packet; start applying a timeout
-	if (iface->assoc_obj && iface->assoc_obj->object_type != SURVIVE_OBJECT_TYPE_HMD) {
+	// A wired tracker can stay silent on Buttons indefinitely between presses.
+	if (iface->which_interface_am_i != USB_IF_TRACKER1_BUTTONS && iface->assoc_obj &&
+		iface->assoc_obj->object_type != SURVIVE_OBJECT_TYPE_HMD) {
 		transfer->timeout = 1000;
 	}
-    iface->consecutive_timeouts = 0;
+	iface->consecutive_timeouts = 0;
 	if (libusb_submit_transfer(transfer)) {
-		goto shutdown;
+		goto disconnect;
 	}
 
 	if (iface->max_submit_time < submit_cb_time)
@@ -276,8 +274,6 @@ static void handle_transfer(struct libusb_transfer *transfer) {
 	iface->packet_count++;
 
 	return;
-object_turned_off:
-	iface->usbInfo->request_reopen = true;
 disconnect:
 	survive_disconnect_device(iface);
 shutdown:
@@ -295,7 +291,6 @@ shutdown:
 	}
 }
 
-static int survive_config_submit(struct SurviveUSBInfo *usbInfo);
 static void survive_config_cancel(struct survive_config_packet *cfg);
 static inline bool survive_handle_close_request_flag(struct SurviveUSBInfo *usbInfo);
 static inline void survive_close_usb_device(struct SurviveUSBInfo *usbInfo) {
@@ -307,20 +302,14 @@ static inline void survive_close_usb_device(struct SurviveUSBInfo *usbInfo) {
 
 	assert(usbInfo->interfaces[0].assoc_obj == 0);
 	SurviveContext *ctx = usbInfo->viveData->ctx;
-	if (usbInfo->nextCfgSubmitTime >= 0) {
-		survive_config_submit(usbInfo);
-	}
-
 	struct survive_config_packet *cfg = usbInfo->cfg_user;
-	if (cfg) {
+	SV_VERBOSE(100, "Closing device on %s %p (%p)", survive_colorize_codename(usbInfo->so), cfg, usbInfo);
+	if (cfg)
 		survive_config_cancel(cfg);
-	}
 	if (usbInfo->active_transfers == 0) {
 		usbInfo->request_close = true;
 		SV_VERBOSE(100, "Acking close for %s", survive_colorize_codename(usbInfo->so));
 	}
-
-	SV_VERBOSE(100, "Closing device on %s %p (%p)", survive_colorize_codename(usbInfo->so), cfg, usbInfo);
 
 	for (int j = 0; j < usbInfo->interface_cnt; j++) {
 		SurviveUSBInterface *iface = &usbInfo->interfaces[j];
